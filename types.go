@@ -56,7 +56,7 @@ type LocationAreaSingleResponse struct {
 	} `json:"pokemon_encounters"`
 }
 
-type PokemonCatchResponse struct {
+type CaughtPokemon struct {
 	Abilities []struct {
 		Ability struct {
 			Name string `json:"name"`

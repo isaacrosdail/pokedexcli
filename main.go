@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"io"
+	"strings"
 	"bufio"
 	"time"
 	"net/http"
@@ -53,12 +54,23 @@ var commands = map[string]cliCommand{
 		description: "Catch em if you can",
 		callback: commandCatch,
 	},
+	"inspect": {
+		name: "inspect",
+		description: "Check your haul",
+		callback: commandInspect,
+	},
+	"pokedex": {
+		name: "pokedex",
+		description: "Which ones have you Ketchumed?",
+		callback: commandPokedex,
+	},
 }
 
 type Config struct {
-	Next     string
-	Previous string
-	Cache pokecache.Cache
+	Next          string
+	Previous      string
+	Cache         pokecache.Cache
+	caughtPokemon map[string]CaughtPokemon
 }
 
 type PokeAPIResponse struct {
@@ -71,12 +83,6 @@ type PokeAPIResponse struct {
 	} `json:"results"`
 }
 
-/*var config = map[string]Config{
-	"default": { // can't be nil in Go, so we use empty string + default?
-		Next: "",
-		Previous: "",
-	},
-}*/
 
 var cyanFormat string = "\x1b[36m%s\x1b[0m\n"
 var lGreenFormat string = "\x1b[92m%s\x1b[0m\n" // 92m is High-Intensity (Light) Green
@@ -84,6 +90,8 @@ var magicFormat string = "\x1b[35m%s\x1b[0m\n" // Surprise Magenta color
 
 // Our in-mem pokedex:
 var seen = map[string]struct{}{}
+// Pokedex filename:
+const POKEDEX_FILENAME string = "pokedex.txt"
 
 // Simple REPL
 func main() {
@@ -98,11 +106,11 @@ func main() {
 		Next: "https://pokeapi.co/api/v2/location-area",
 		Previous: "https://pokeapi.co/api/v2/location-area",
 		Cache: pokecache.NewCache(5 * time.Second),
+		caughtPokemon: map[string]CaughtPokemon{},
 	}
 
 	for ;; {
 		fmt.Print("Pokedex >>> ")
-
 		// Get user's input as string
 		if scanner.Scan() == true {
 			input := scanner.Text()
@@ -129,7 +137,7 @@ func main() {
 }
 
 func readInPokedex() (map[string]struct{}, []string) {
-	f, err := os.Open("pokedex.txt")
+	f, err := os.Open(POKEDEX_FILENAME)
 	if err != nil {
 		return nil, nil
 	}
@@ -155,7 +163,7 @@ func readInPokedex() (map[string]struct{}, []string) {
 
 func savePokedex(seen map[string]struct{}) {
 	fmt.Println("current pokedex:", seen)
-	f, err := os.Create("pokedex.txt")
+	f, err := os.Create(POKEDEX_FILENAME)
 	if err != nil {
 		fmt.Println("oops")
 		return
@@ -244,7 +252,6 @@ func commandExplore(cfg *Config, opt ...string) error {
 	if err != nil {
 		return fmt.Errorf("commandExplore: err with getLocationArea: %v", err)
 	}
-	//fmt.Println(data.PokemonEncounters)
 	fmt.Println("Found Pokemans:")
 	for _, encounter := range data.PokemonEncounters {
 		fmt.Printf(" - %s\n", encounter.Pokemon.Name)
@@ -271,7 +278,7 @@ func commandCatch(cfg *Config, opt ...string) error {
 		return fmt.Errorf("commandCatch: requires pokeman's name as arg")
 	}
 	pokemonName := opt[0]
-	fmt.Printf("Throwing a Pokeball at %s\n", pokemonName)
+	fmt.Printf("Throwing a Pokeball at %s...\n", pokemonName)
 
 	// get pokemon info
 	baseURL := "https://pokeapi.co/api/v2/pokemon/"
@@ -279,7 +286,7 @@ func commandCatch(cfg *Config, opt ...string) error {
 	if err != nil {
 		return err
 	}
-	data := PokemonCatchResponse{}
+	data := CaughtPokemon{}
 	if err := json.Unmarshal(body, &data); err != nil {
 		return err
 	}
@@ -294,6 +301,9 @@ func commandCatch(cfg *Config, opt ...string) error {
 	// attempt capture
 	if catchChance >= catchThreshold {
 		fmt.Printf("%s was caught!\n", pokemonName)
+		// Store pokemon struct in full in cfg
+		cfg.caughtPokemon[data.Name] = data
+		// Store in Pokedex
 		if _, ok := seen[pokemonName]; !ok {
 			seen[pokemonName] = struct{}{} // add to "set"?
 		}
@@ -307,6 +317,40 @@ func commandCatch(cfg *Config, opt ...string) error {
 
 	return nil
 }
+
+func commandInspect(cfg *Config, opt ...string) error {
+	if len(opt) == 0 {
+		return fmt.Errorf("commandCatch: requires pokeman's name as arg")
+	}
+	pokemonName := opt[0]
+	// Membership check to see if pokemonName is in cfg:
+	pokemon, ok := cfg.caughtPokemon[pokemonName]
+	if !ok {  // pokemon not caught
+		return fmt.Errorf("commandInspect: You haven't caught that Pokeman yet!")
+	}
+	// print name, height, weight, stats, and type(s) of the Pokemon
+	fmt.Printf("Name: %s\nHeight: %d\nWeight: %d\n", strings.ToTitle(pokemonName), pokemon.Height, pokemon.Weight)
+	fmt.Println("Stats:")
+	for _, val := range pokemon.Stats {
+		fmt.Printf(" - %s: %d\n", val.Stat.Name, val.BaseStat)
+	}
+	fmt.Println("Type(s):")
+	for _, val := range pokemon.Types {
+		fmt.Printf(" - %s\n", val.Type.Name)
+	}
+
+	return nil
+}
+
+func commandPokedex(cfg *Config, opt ...string) error {
+	// prints list of all names of the pokemans the user has caught
+	fmt.Println("Your Pokedex:")
+	for _, val := range cfg.caughtPokemon {
+		fmt.Printf(" - %s\n", val.Name)
+	}
+	return nil
+}
+
 
 func fetchWithCache(cfg *Config, cacheKey, url string) ([]byte, error) {
 	if body, found := cfg.Cache.Get(cacheKey); found {
